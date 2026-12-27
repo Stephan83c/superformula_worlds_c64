@@ -18,17 +18,17 @@ mus_init: ldx #$18
         sta mu_age
         lda #$1f                 // low-pass, full volume
         sta $d418
-        lda #$93                 // resonance 9, voices 1 and 2 filtered
+        lda #$33                 // light resonance, voices 1 and 2 filtered
         sta $d417
-        lda #$a9
+        lda #$ba                 // drone: rises in 0.8 s
         sta $d405
-        lda #$ab
+        lda #$9b
         sta $d406
-        lda #$09
+        lda #$5a                 // sequence: soft attack, long decay
         sta $d40c
-        lda #$08
+        lda #$0a
         sta $d40d
-        lda #$5a
+        lda #$8a                 // melody: attack 5 frames long (see echo_gate)
         sta $d413
         lda #$8a
         sta $d414
@@ -81,7 +81,7 @@ compose: lda #0
         jsr mrand
         and #7
         clc
-        adc #9                   // 9 to 16 frames per step
+        adc #12                  // 12 to 19 frames per step
         sta mu_len
         jsr mrand
         and #12
@@ -150,28 +150,72 @@ mus_play: {
         and #3
         bne !+
         inc mu_sweep
-!:      ldy mu_sweep
+!:      // cutoff on 11 bits, interpolated between two table values: no audible steps
+        ldy mu_sweep
+        lda sinb+1,y
+        sec
+        sbc sinb,y               // -3..3
+        sta mtm
+        lda #0
+        sta mv
         lda sinb,y
-        lsr
-        lsr
+        asl
+        rol mv
+        asl
+        rol mv
+        sta mdeg                 // mv:mdeg = 4 x sine
+        lda mfr
+        and #3
+        tax
+        beq !f+
+!:      lda mtm
+        bmi !m+
         clc
-        adc #14
+        adc mdeg
+        sta mdeg
+        bcc !n+
+        inc mv
+        bne !n+
+!m:     clc
+        adc mdeg
+        sta mdeg
+        bcs !n+
+        dec mv
+!n:     dex
+        bne !-
+!f:     lsr mv
+        ror mdeg                 // 0..510
+        lda mdeg
+        clc
+        adc #72
+        sta mdeg
+        bcc !+
+        inc mv
+!:      lda mdeg
+        and #7
+        sta $d415
+        lda mdeg
+        lsr mv
+        ror
+        lsr mv
+        ror
+        lsr mv
+        ror
         sta $d416
+        // pulse widths: slow and continuous, $600 to $9FC
+        lda #0
+        sta mv
         lda sinb+64,y
-        lsr
-        lsr
-        lsr
-        lsr
-        lsr
-        clc
-        adc #4
-        sta $d403                // pulse 4..11 out of 16
-        lda sinb,y
         asl
+        rol mv
         asl
-        asl
+        rol mv
         sta $d402
-        lda #5
+        lda mv
+        clc
+        adc #6
+        sta $d403
+        lda #8
         sta $d40a
 
         // melody: end of an echo, then vibrato (3 cents) on long notes
@@ -277,8 +321,18 @@ mus_play: {
         jsr mrand
         and #3
         beq !echo+               // three times out of four
-        jsr mrand
-        and #7
+        jsr mrand                // the melody moves to a neighbouring chord tone
+        and #3
+        tay
+        lda mu_lead
+        clc
+        adc lead_move,y
+        bpl !+
+        lda #1
+!:      cmp #6
+        bcc !+
+        lda #4
+!:      sta mu_lead
         tay
         lda lead_deg,y
         sta mdeg
@@ -320,11 +374,12 @@ mus_play: {
         rts
 }
 echo_gate: .byte 1,0,2,0,0,0
-seq_wave: .byte $20,$40          // saw or pulse
-seq_deg: .byte 0,2,4,7,4,9,11,$ff
-lead_deg: .byte 0,2,4,7,8,9,4,2
-//            minor, dorian, lydian, phrygian, harmonic minor
-modes:  .byte 0,2,3,5,7,8,10,  0,2,3,5,7,9,10,  0,2,4,6,7,9,11,  0,1,3,5,7,8,10,  0,2,3,5,7,8,11
+seq_wave: .byte $10,$40          // triangle or pulse
+seq_deg: .byte 0,2,4,7,4,2,7,$ff
+lead_deg: .byte 0,2,4,7,9,11       // chord tones only
+lead_move: .byte <-1,1,1,<-1
+//            minor, dorian, lydian, major, mixolydian
+modes:  .byte 0,2,3,5,7,8,10,  0,2,3,5,7,9,10,  0,2,4,6,7,9,11,  0,2,4,5,7,9,11,  0,2,4,5,7,9,10
 progs:  .byte 0,5,3,4,  0,3,0,5,  0,2,5,1,  0,0,5,3
 .function sidf(n,clk) { .return min(65535,round(16.3516*pow(2,n/12)*16777216/clk)) }
 freql:  .fill 96, <sidf(i,985248)
@@ -350,3 +405,4 @@ mu_echo: .byte 0
 mu_gate3: .byte 0
 mu_age: .byte 0
 mu_f3:  .word 0
+mu_lead: .byte 2
