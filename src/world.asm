@@ -206,6 +206,7 @@ clear:  lda #0
 #import "world_music.asm"
 #import "world_title.asm"
 #import "world_noise.asm"
+#import "world_flora.asm"
 // only the morphing of the demo uses these
 .label palette_smooth=0
 .label list_len=0
@@ -216,7 +217,7 @@ clear:  lda #0
 .label lah=0
 
 // ------------------------------------------------------------------ shapes
-// 8 shapes: circle, leaf, then 6 random ones. LR = log of (largest radius / radius)
+// 12 shapes: circle, leaf, then 10 random ones. LR = log of (largest radius / radius)
 shapes: ldx #127
         lda #0
 !:      sta LR,x
@@ -245,7 +246,7 @@ shapes: ldx #127
         bcs !next-
         inc cnt
         lda cnt
-        cmp #8
+        cmp #12
         bne !next-
         rts
 pick_shape: {
@@ -261,16 +262,26 @@ pick_shape: {
         clc
         adc #1
         sta pk1
-        lda #12
+        lda #18
         jsr rand_mod
         clc
         adc #2
         sta pk2
         sta pk3
-        rts
-//            petal inner pod cap rock tree
-m_min:  .byte 5,    5,    6,  4,  5,   5
-m_range: .byte 5,   6,    5,  5,  6,   5
+        lda pm                   // even m: the two exponents may differ
+        and #1
+        bne !+
+        jsr rand
+        bmi !+
+        lda #12
+        jsr rand_mod
+        clc
+        adc #2
+        sta pk3
+!:      rts
+//            petal inner pod cap rock tree, then petal pod tree cap
+m_min:  .byte 4,    5,    6,  4,  5,   5,         8,    3,  8,   2
+m_range: .byte 4,   6,    5,  5,  6,   5,         5,    3,  5,   3
 }
 compute: lda #0
         sta kk
@@ -366,6 +377,7 @@ set:    sta theme
         bne !-
         lda #SKIP
         sta RAMP+5*R_PLANET
+        jsr choose_flora
         lda tr+7
         sta t0
         asl
@@ -927,26 +939,23 @@ pix:    ldy yp
 // bx, byy: foot; size: log of the head; ht: height of the stem; far_: hazy colours
 plant:  jsr no_dirty
 plant_more:
-        lda #5
+        jsr dress
+!:      lda #5
         jsr rand_mod
         cmp last
-        beq plant_more           // two different neighbours
+        beq !-                   // two different neighbours
         sta last
-        tax
+        tay
+        ldx species,y
         lda kindh,x
         pha
         lda kindl,x
         pha
         rts                      // jump to the species, which ends in refresh
 last:   .byte 0
-kindl:  .byte <(flower-1),<(mushroom-1),<(totem-1),<(tree-1),<(palm-1)
-kindh:  .byte >(flower-1),>(mushroom-1),>(totem-1),>(tree-1),>(palm-1)
+kindl:  .byte <(flower-1),<(mushroom-1),<(totem-1),<(tree-1),<(palm-1),<(reeds-1),<(lantern-1),<(cactus-1),<(agave-1),<(fern-1)
+kindh:  .byte >(flower-1),>(mushroom-1),>(totem-1),>(tree-1),>(palm-1),>(reeds-1),>(lantern-1),>(cactus-1),>(agave-1),>(fern-1)
 
-// ramp A of the theme, or the hazy one for distant plants
-ramp_t: tay
-        lda tr,y
-        sta rampn
-        rts
 // a stem from the foot; width = head / 2^A; then cx,cy = its top
 stem: { tay
         ldx size
@@ -1113,7 +1122,7 @@ flower: lda #3
         jsr rand_mod
         sta sq
         lda #S_PETAL
-        sta shp
+        jsr set_shape
         lda #M_PETAL
         sta mode
         lda #3
@@ -1252,7 +1261,7 @@ mushroom:
         jsr draw_shape
         jsr head
         lda #S_CAP
-        sta shp
+        jsr set_shape
         lda #1
         sta clip_
         lda #6
@@ -1326,7 +1335,7 @@ totem:  jsr leaves
         sbc #8
         sta slog
         lda #S_POD
-        sta shp
+        jsr set_shape
         lda #5
         sta cnt
 !:      jsr rnd_rot
@@ -1362,7 +1371,7 @@ tree:   lda #2
         jsr stem
         jsr ball_defaults
         lda #S_TREE
-        sta shp
+        jsr set_shape
         lda #6
         sta cnt
 !:      ldx size
@@ -1434,7 +1443,7 @@ palm:   lda #3
         bpl !-
         jsr head
         lda #S_POD
-        sta shp
+        jsr set_shape
         lda size
         sec
         sbc #44
@@ -1515,7 +1524,7 @@ grass:  sta cnt
 set_ramp: lda rampn
         ldy far_
         beq !+
-        cmp tr+3                 // distant plants keep only their brightest hue
+        cmp rkeep                // distant plants keep only their main colour
         beq !+
         lda #R_MOUNT
 !:      sta tmp
@@ -1988,6 +1997,9 @@ RAMP:   .byte 0,2,8,7,7,   0,2,10,7,1,  0,4,10,7,7,  0,6,14,3,1,  0,9,5,13,13
         .byte 0,11,5,13,7, 0,4,14,3,1,  0,9,8,7,1,   0,11,12,15,1, 0,6,4,10,7
         .byte 0,6,5,3,1,   0,2,4,10,1
         .fill 10,0                       // mountains, planet
+        .byte 0,2,4,14,3,  0,9,2,10,15,  0,6,14,15,1, 0,2,8,10,1,  0,9,5,3,1
+        .byte 0,6,2,8,7,   0,11,14,13,1, 0,4,14,13,7, 0,2,2,10,10, 0,6,6,14,14
+        .byte 0,5,5,13,13, 0,4,4,10,10,  0,8,8,7,7,   0,12,15,1,1, 0,6,3,3,1
 sky_lev: .fill 200, min(64,floor(i*66/HZ))
 stepw:  .fill 64, i<2 ? 20 : floor(58/i)
 ring_l: .byte 20,48,56,60,56,8,8,52,58,58,50,44,40,34,24,12
@@ -2040,7 +2052,7 @@ scrh:   .fill 25, >(SCR+i*40)
 .align $100
 dist:   .fill 256, cdist(floor(i/16),mod(i,16))
 .align $100
-LR:     .fill 1024,0
+LR:     .fill 12*128,0
 skyr:   .fill 5,0
 tr:     .fill 8,0
 bands:  .fill 32,0

@@ -19,7 +19,8 @@ PAL (50 Hz) and NTSC (60 Hz) are detected at start. The 50 Hz version was tested
 
 ## What is inside
 
-- **Plants**: flowers, giant mushrooms, pod totems, tufted trees and palms, whose shapes are computed anew for each planet. Scale, squash and
+- **Plants**: each planet grows five species out of ten (flowers, giant mushrooms, pod totems, tufted trees, palms, reeds, lanterns, cacti, agaves,
+  curled ferns), in its own colours, with shapes computed anew. Scale, squash and
   the superformula itself are additions of logarithms: no multiplication per pixel.
 - **Mountains**: a simplified *Uber Noise*, after the technique Hello Games presented for *No Man's Sky*. Five octaves of 2D noise make a height map,
   drawn in 14 slices from front to back: peaks, tablelands, dunes, canyons or alps, sometimes with snow.
