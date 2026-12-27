@@ -13,7 +13,7 @@ drawn at random, in the spirit of the early days of *No Man's Sky*.
 ## How to use
 
 `LOAD"WORLDS",8` then `RUN`. **SPACE** or the fire button (port 2) takes off, then paints a new planet once the current one is finished.
-A picture takes about 30 seconds.
+A picture takes less than 20 seconds.
 
 PAL (50 Hz) and NTSC (60 Hz) are detected at start. The 50 Hz version was tested on a C64 Ultimate and in VICE, the 60 Hz version in VICE only.
 

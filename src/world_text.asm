@@ -73,7 +73,10 @@ irq_top: lda d011v               // line 5: name of the planet, double size
         lda #$ff
         sta $d019
         inc irqn
-        lda name_on
+        lda credits_on
+        beq !+
+        jmp irq_credits
+!:      lda name_on
         sta $d015
         lda #$ff
         sta $d01d
@@ -105,6 +108,29 @@ irq_top: lda d011v               // line 5: name of the planet, double size
         clc
         adc #48
         }
+        jmp irq_end
+
+// title page: the credits instead of a name, 24 characters on two lines
+irq_credits: lda #0
+        sta $d01d
+        sta $d017
+        lda #$80
+        sta $d010
+        ldy #28
+        lda is_pal
+        bne !+
+        ldy #38
+!:      ldx #14                  // light blue
+        .for (var i=0;i<8;i++) {
+        lda #<(88+24*i)
+        sta $d000+2*i
+        sty $d001+2*i
+        lda #(SPRN-$4000)/64+i
+        sta SCR+$3f8+i
+        stx $d027+i
+        }
+        lda #$ff
+        sta $d015
         jmp irq_end
 
 irq_mid: lda #248                // line 120: prompt, then music
@@ -151,6 +177,8 @@ prompt_c: .byte 15,1,1,1,15,12,12,12
 irqn:   .byte 0
 d011v:  .byte $0b
 name_on: .byte 0
+credits_on: .byte 0
+t_down: .byte 0           // offset of the text in the sprites: 30 = second line
 name_x: .byte 0
 name_c: .byte 1
 t_ptr:  .byte 0
@@ -191,6 +219,8 @@ put_char: {
         ror
         ror
         ora t0
+        clc
+        adc t_down
         sta dst
         ldy #0
 !:      lda (src),y
@@ -209,11 +239,38 @@ put_char: {
 clear_sprites: lda #0
         tax
 !:      sta SPRN,x
+        sta SPRN+256,x
         sta SPRP,x
         sta SPRP+256,x
         inx
         bne !-
         rts
+// credits of the title page
+credits: lda #>SPRN
+        sta t3
+        lda #0
+        sta t1
+!line:  lda #0
+        sta t2
+!:      ldx t1
+        lda credit_t,x
+        jsr put_char
+        inc t1
+        lda t2
+        cmp #24
+        bne !-
+        lda #30
+        sta t_down
+        lda t1
+        cmp #48
+        bne !line-
+        lda #0
+        sta t_down
+        lda #1
+        sta credits_on
+        rts
+credit_t: .text "      STEPHAN 2026      "
+        .text "  WITH THE HELP OF AI   "
 // prompt number A (0 painting, 1 press space, 2 title)
 prompt: tax
         lda #>SPRP

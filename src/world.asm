@@ -33,7 +33,7 @@
 .const R_PLANET=13
 
 #import "zp.asm"
-.pc = $90 "ZP world" virtual
+.pc = ZPNEXT "ZP world" virtual
 bp:     .word 0           // row of the picture
 lrp:    .word 0           // shape
 cx:     .byte 0
@@ -93,6 +93,16 @@ theme:  .byte 0
 base:   .byte 0
 far_:   .byte 0
 tmp:    .byte 0
+quad:   .byte 0
+rbay:   .fill 4,0         // thresholds of the row or of the column
+cbyte:  .byte 0           // column: byte, mask, half of "dots"
+cmask:  .byte 0
+cside:  .byte 0
+dots:   .fill 16,0
+hist:   .fill 16,0        // conversion of a cell
+cb:     .fill 16,0
+list:   .fill 16,0
+nlist_: .byte 0
 .errorif * > $100, "zero page full"
 
 .pc = $0801 "BASIC"
@@ -103,6 +113,8 @@ start:  sei
         ldx #$ff
         txs
         lda #0
+        sta $d011                // screen off until the old picture is gone from the RAM
+        sta $d015
         sta $d020
         jsr seed_init
         lda #$7f
@@ -129,6 +141,7 @@ start:  sei
         jsr copy_font
         jsr noise_init
         jsr clear_sprites
+        jsr clear
         jsr mus_init
         jsr irq_init
         jsr title
@@ -140,6 +153,7 @@ new_world:
         sta painting
         lda #0
         sta name_on
+        sta credits_on
         jsr prompt
         lda #$0b                 // $D011 belongs to the IRQ
         sta d011v
@@ -207,15 +221,6 @@ clear:  lda #0
 #import "world_title.asm"
 #import "world_noise.asm"
 #import "world_flora.asm"
-// only the morphing of the demo uses these
-.label palette_smooth=0
-.label list_len=0
-.label list_step=0
-.label lkl=0
-.label lkh=0
-.label lal=0
-.label lah=0
-
 // ------------------------------------------------------------------ shapes
 // 12 shapes: circle, leaf, then 10 random ones. LR = log of (largest radius / radius)
 shapes: ldx #127
@@ -283,19 +288,6 @@ pick_shape: {
 m_min:  .byte 4,    5,    6,  4,  5,   5,         8,    3,  8,   2
 m_range: .byte 4,   6,    5,  5,  6,   5,         5,    3,  5,   3
 }
-compute: lda #0
-        sta kk
-        sta phl
-        sta phh
-        sta gmaxl
-        sta gmaxh
-        lda #1
-        sta state
-!:      jsr shape_step
-        lda state
-        cmp #1
-        beq !-
-        rts
 store_shape:
         sta shp
         jsr shape_ptr
@@ -604,7 +596,7 @@ row:    ldy yp
         bpl !-
         inc yp
         lda yp
-        cmp #200
+        cmp #144                 // the lake and the hills cover the rest
         bne row
         rts
 }
@@ -885,35 +877,23 @@ fill_layer: {
         sta bx1
         lda #255
         sta by0
-column: ldx xp
+        jsr set_dots
+column: jsr set_column
+        ldx xp
         lda prof,x
-        sta yp
         cmp by0
         bcs !+
         sta by0
-!:      lda prof,x
-        cmp prof+1,x             // rising to the right: faces the light
-        lda #14
+!:      cmp prof+1,x             // rising to the right: faces the light
+        lda #40
         bcc !+
-        lda #34
-!:      clc                      // bright edge of the ground
-        adc #26
-        sta lev
-pix:    ldy yp
-        cpy t2
+        lda #60
+!:      sta lev                  // bright edge of the ground
+        lda prof,x
+        tax
+pix:    cpx t2
         bcs !next+
-        jsr set_row
-        ldx xp
-        jsr bayer
-        clc
-        adc lev
-        lsr
-        lsr
-        lsr
-        lsr
-        tay
-        lda rmp,y
-        jsr plot
+        :Dot()
         jsr rand                 // uneven soil, darker and darker
         and #3
         sta t3
@@ -926,13 +906,14 @@ pix:    ldy yp
         and #7
         adc #18
 !:      sta lev
-!n:     inc yp
+        inx
         bne pix
 !next:  inc xp
         lda xp
         cmp #160
-        bne column
-        dec by1
+        beq !+
+        jmp column
+!:      dec by1
         rts
 }
 // ------------------------------------------------------------------ plants
@@ -1569,12 +1550,14 @@ row:    lda clip_
         bmi !go+
         rts
 !low:   lda dy
-        bmi !nextrow+
+        bpl *+5
+        jmp !nextrow+
 !go:    lda dy
         clc
         adc cy
         cmp #200
-        bcs !nextrow+            // (above the screen: 200 to 255 too)
+        bcc *+5
+        jmp !nextrow+            // (above the screen: 200 to 255 too)
         sta yp
         tay
         jsr set_row
@@ -1589,78 +1572,94 @@ row:    lda clip_
         clc
         adc sq
         sta lyv
-        lda rx
-        eor #$ff
+        jsr row_bayer
+        ldx rx
+// one row: logs and angle are the same on both sides of the centre
+pix:    stx dx
+        lda lgy+128,x            // log(2x): wide pixels
+        cmp lyv
+        bcc !steep+
+        sta lxv
+        sbc lyv
+        tax
+        lda slog
+        sec
+        sbc lxv
+        bcc !out+
+        sbc hyp,x
+        bcc !out+
+        sta u
+        ldy atn,x
+        jmp !a+
+!steep: sbc lyv                  // C = 0: one too low
+        eor #$ff                 // = lyv - log
+        tax
+        lda slog
+        sec
+        sbc lyv
+        bcc !out+
+        sbc hyp,x
+        bcc !out+
+        sta u
+        lda #32
+        sbc atn,x
+        tay
+!a:     sty quad                 // angle in the first quarter
+        lda dx
+        beq !right+
+        lda cx                   // left side
+        sec
+        sbc dx
+        cmp #160
+        bcs !right+
+        tax
+        lda dy
+        beq !up+
+        bmi !up+
+        tya
         clc
-        adc #1
-        sta dx
+        adc #64
+        bne !go+
+!up:    lda #64
+        sec
+        sbc quad
+!go:    jsr pixel
+!right: lda cx
         clc
-        adc cx
-        sta xp
-pix:    lda xp
+        adc dx
         cmp #160
         bcs !out+
-        jsr pixel
-!out:   inc xp
-        lda dx
-        inc dx
-        cmp rx
-        bne pix
+        tax
+        lda dy
+        beq !up+
+        bmi !up+
+        lda #128
+        sec
+        sbc quad
+        and #127
+        bpl !go+
+!up:    lda quad
+!go:    jsr pixel
+!out:   ldx dx
+        dex
+        bmi *+5
+        jmp pix
 !nextrow:
         lda dy
         inc dy
         cmp ry
-        bne row
+        beq *+5
+        jmp row
         rts
-pixel:  lda dx
-        bpl !+
-        eor #$ff
-        clc
-        adc #1
-!:      tax
-        lda lgy+128,x            // log(2x): wide pixels
-        sta lxv
-        sec
-        sbc lyv
-        bcc !steep+
-        tax
-        lda lxv
-        clc
-        adc hyp,x
-        sta ld_
-        lda atn,x
-        jmp !a+
-!steep: eor #$ff
-        adc #1
-        tax
-        lda lyv
-        clc
-        adc hyp,x
-        sta ld_
-        lda #32
-        sec
-        sbc atn,x
-!a:     ldx dx
-        bpl !+
-        eor #$ff                 // 64 - a
-        sec
-        adc #64
-!:      ldx dy
-        bmi !+
-        beq !+
-        eor #$ff
-        sec
-        adc #0
-        and #127
-!:      sta ang
+// pixel of column X, angle A, log distance to the largest radius u
+pixel:  sta ang
+        stx xp
         clc
         adc srot
         and #127
         tay
-        lda slog
+        lda u
         sec
-        sbc ld_
-        bcc !no+
         sbc (lrp),y
         bcc !no+
         tax                      // X = log(radius / distance)
@@ -1673,15 +1672,14 @@ pixel:  lda dx
         cpx #16                  // ring
         bcs !no+
         lda ring_l,x
-        jmp !shade+
+        bpl !shade+
 !no:    rts
-!petal: lda pet,x
-        sta u
-        lda (lrp),y
+!petal: lda (lrp),y
         lsr
-        eor #$ff
+        sta tmp
+        lda pet,x
         sec
-        adc u
+        sbc tmp
         bcs !shade+
         lda #0
         beq !shade+
@@ -1699,30 +1697,31 @@ pixel:  lda dx
         bcs !shade+
         lda #0
         beq !shade+
-!ball:  lda rho4,x
+!ball:  lda (lrp),y              // hollows are darker
+        lsr
+        lsr
+        sta tmp
+        lda rho4,x
         ldx ang
         ora fold,x
         tax
-        lda (lrp),y              // hollows are darker
-        lsr
-        lsr
-        eor #$ff
+        lda sph,x
         sec
-        adc sph,x
+        sbc tmp
         bcs !shade+
         lda #0
 !shade: sta lev
-        ldx xp
-        jsr bayer
+        lda xp
+        and #3
+        tax
+        lda lev
         clc
-        adc lev
-        lsr
-        lsr
-        lsr
-        lsr
-        tay
+        adc rbay,x
+        tax
+        ldy hin,x                // level 0..5
         lda rmp,y
         bmi !no-
+        ldx xp
 }
 // colour A at column X of the current row; X preserved
 plot:   sta col
@@ -1736,22 +1735,84 @@ plot:   sta col
         lsr
         tay
         bcs !odd+
-        lda col
-        asl
-        asl
-        asl
-        asl
-        sta col
+        ldx col
         lda (bp),y
         and #$0f
-        ora col
+        ora x16,x
         sta (bp),y
+        tya
+        asl
+        tax
         rts
 !odd:   lda (bp),y
         and #$f0
         ora col
         sta (bp),y
         rts
+// thresholds of the current row, by column & 3
+row_bayer: lda yp
+        and #3
+        asl
+        asl
+        tax
+        .for (var i=0;i<4;i++) {
+        lda bay+i,x
+        sta rbay+i
+        }
+        rts
+// thresholds, mask and ramp of column xp for "dot"
+set_column: lda xp
+        lsr
+        sta cbyte
+        lda #$f0
+        ldy #0
+        bcs !+
+        lda #$0f
+        ldy #8
+!:      sta cmask
+        sty cside
+        lda xp
+        and #3
+        tax
+        .for (var i=0;i<4;i++) {
+        lda bay+4*i,x
+        sta rbay+i
+        }
+        rts
+// ramp for "dot": low nibbles, then high nibbles
+set_dots: ldx #5
+!:      ldy rmp,x
+        tya
+        sta dots,x
+        lda x16,y
+        sta dots+8,x
+        dex
+        bpl !-
+        rts
+// pixel of level lev on line X of the column; X preserved
+.macro Dot() {
+        lda rowl,x
+        sta bp
+        lda rowh,x
+        sta bp+1
+        txa
+        and #3
+        tay
+        lda lev
+        clc
+        adc rbay,y
+        tay
+        lda hin,y
+        ora cside
+        tay
+        lda dots,y
+        sta col
+        ldy cbyte
+        lda (bp),y
+        and cmask
+        ora col
+        sta (bp),y
+}
 set_row: lda rowl,y
         sta bp
         lda rowh,y
@@ -1783,10 +1844,9 @@ refresh: {
         lsr by1
         lda by0
         sta cr
-row:    lda bx0
+row:    ldx cr
+        lda bx0
         sta cc
-cell:   ldx cr
-        lda cc
         asl
         clc
         adc cell_l,x
@@ -1817,155 +1877,130 @@ cell:   ldx cr
         lda dst+1
         adc bmh,x
         sta dst+1
-        // copy the 32 pixels and count the colours
-        lda #0
-        ldx #15
-!:      sta hist,x
-        dex
-        bpl !-
-        ldx #0
-        ldy #0
-!c:     lda (src),y
-        pha
-        lsr
-        lsr
-        lsr
-        lsr
-        jsr count
-        pla
-        and #15
-        jsr count
-        iny
+cell:   // read the 16 bytes and count the colours
+        .for (var i=0;i<16;i++) {
+        .if (i==8 || i==14) inc src+1
+        ldy #<(floor(i/2)*80+mod(i,2))
         lda (src),y
-        pha
-        lsr
-        lsr
-        lsr
-        lsr
-        jsr count
-        pla
+        sta cb+i
+        tax
+        lda hin,x
+        tax
+        inc hist,x
+        lda cb+i
         and #15
-        jsr count
-        tya
-        clc
-        adc #79
-        tay
-        bcc !+
-        inc src+1
-!:      cpx #32
-        bne !c-
-        // the three most frequent colours
-        ldx #15
-!:      lda hist,x
+        tax
+        inc hist,x
+        }
+        dec src+1
+        dec src+1
+        // colours present, except black = background
+        ldy #0
+        .for (var i=15;i>0;i--) {
+        lda hist+i
         beq !+
-        lda #SKIP
-        sta code,x
-!:      dex
-        bne !--
-        lda #0                   // black = background
-        sta hist
-        jsr most
+        lda #i
+        sta list,y
+        iny
+!:
+        }
+        cpy #4
+        bcc !few+
+        jmp many
+!few:   // 3 at most: no choice to make
+        lda #0
         sta c1
-        jsr most
         sta c2
-        jsr most
         sta c3
+        sta hist
+        cpy #0
+        beq !coded+
+        .for (var i=0;i<3;i++) {
+        ldx list+i
+        stx c1+i
+        lda #0
+        sta hist,x
+        .for (var k=0;k<4;k++) {
+        lda #(i+1)<<(6-2*k)
+        sta code+16*k,x
+        }
+        cpy #i+1
+        beq !coded+
+        }
+!coded: ldy cc
         ldx c1
-        lda #1
-        sta code,x
-        ldx c2
-        beq !+
-        lda #2
-        sta code,x
-!:      ldx c3
-        beq !+
-        lda #3
-        sta code,x
-!:      lda #0
-        sta code
-        // the others: closest of the three
-        ldx #15
-!m:     lda hist,x
-        beq !n+
-        jsr closest
-        sta code,x
-!n:     dex
-        bne !m-
-        lda c1
-        asl
-        asl
-        asl
-        asl
+        lda x16,x
         ora c2
-        ldy cc
         sta (scp),y
         lda c3
         sta (clp),y
-        ldx #0
-        ldy #0
-!l:     lda #0
-        .for (var i=0;i<4;i++) {
-        asl
-        asl
-        sty tmp
-        ldy cell32,x
-        ora code,y
-        ldy tmp
-        inx
-        }
+        .for (var i=0;i<8;i++) {
+        ldx cb+2*i
+        ldy hin,x
+        lda code,y
+        ldy lon,x
+        ora code+16,y
+        ldx cb+2*i+1
+        ldy hin,x
+        ora code+32,y
+        ldy lon,x
+        ora code+48,y
+        ldy #i
         sta (dst),y
-        iny
-        cpy #8
-        bne !l-
+        }
         lda cc
-        inc cc
         cmp bx1
         bcs !+
-        jmp cell
+        inc cc
+        lda src
+        adc #2
+        sta src
+        bcc !s+
+        inc src+1
+        clc
+!s:     lda dst
+        adc #8
+        sta dst
+        bcc !s+
+        inc dst+1
+!s:     jmp cell
 !:      lda cr
         inc cr
         cmp by1
         bcs !+
         jmp row
 !:      rts
-count:  sta cell32,x
-        inx
-        stx tmp
-        tax
-        inc hist,x
-        ldx tmp
-        rts
-most:   lda #0                   // most frequent colour left, removed from the list
-        sta best
-        ldy #0
-        ldx #15
-!:      lda hist,x
-        cmp best
-        bcc !+
-        beq !+
-        sta best
-        txa
-        tay
-!:      dex
-        bne !--
+
+// more than 3 colours: the 3 most frequent, the others go to the closest one
+many:   sty nlist_
         lda #0
-        sta hist,y
-        tya
-        rts
-closest: txa
-        asl
-        asl
-        asl
-        asl
+        sta hist
+        .for (var i=0;i<3;i++) {
+        jsr most
+        stx c1+i
+        .for (var k=0;k<4;k++) {
+        lda #(i+1)<<(6-2*k)
+        sta code+16*k,x
+        }
+        }
+        ldy nlist_
+!m:     dey
+        bmi !end+
+        sty t2
+        ldx list,y
+        lda hist,x
+        beq !m-                  // one of the three
+        lda #0
+        sta hist,x
+        lda x16,x
         sta t0
-        ldy t0
+        tay
         lda dist,y               // black
         sta best
         lda #0
         sta t1
         .for (var i=0;i<3;i++) {
         lda c1+i
-        beq !+
         ora t0
         tay
         lda dist,y
@@ -1976,8 +2011,36 @@ closest: txa
         sta t1
 !:
         }
-        lda t1
+        ldy t1
+        .for (var k=0;k<4;k++) {
+        lda codes+4*k,y
+        sta code+16*k,x
+        }
+        ldy t2
+        jmp !m-
+!end:   jmp !coded-
+most:   lda #0                   // X = most frequent colour left, removed (the list goes down from 15)
+        sta best
+        ldy nlist_
+        dey
+!:      ldx list,y
+        lda hist,x
+        cmp best
+        bcc !+
+        beq !same+
+        sta best
+        stx t1
+!:      dey
+        bpl !--
+        ldx t1
+        lda #0
+        sta hist,x
         rts
+!same:  lda best                 // equal: the highest number, as going up the list
+        beq !-
+        stx t1
+        bne !-
+codes:  .byte 0,64,128,192, 0,16,32,48, 0,4,8,12, 0,1,2,3
 }
 
 // ------------------------------------------------------------------ tables
@@ -2003,10 +2066,6 @@ RAMP:   .byte 0,2,8,7,7,   0,2,10,7,1,  0,4,10,7,7,  0,6,14,3,1,  0,9,5,13,13
 sky_lev: .fill 200, min(64,floor(i*66/HZ))
 stepw:  .fill 64, i<2 ? 20 : floor(58/i)
 ring_l: .byte 20,48,56,60,56,8,8,52,58,58,50,44,40,34,24,12
-k1_choice: .fill 16,1                    // (free draw of the demo, not used here)
-exp_tab: .fill 256,0
-logr:
-ease:   .byte 0
 invk1:  .byte 255
         .fill 40, min(255,round(128/(i+1)))
 .align $100
@@ -2057,9 +2116,8 @@ skyr:   .fill 5,0
 tr:     .fill 8,0
 bands:  .fill 32,0
 prof:   .fill 161,0
-hist:   .fill 16,0
-code:   .fill 16,0
-cell32: .fill 32,0
+code:   .fill 64,0               // colour -> bits, for each of the 4 pixels of a byte
+x16:    .fill 16, i*16
 hx2:    .byte 0
 hy2:    .byte 0
 .errorif * > SPRN, "program too long"

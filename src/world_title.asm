@@ -76,6 +76,7 @@ title: {
         bne !-
         lda #90
         jsr grass
+        jsr credits
         lda #2
         jsr prompt
         lda #0

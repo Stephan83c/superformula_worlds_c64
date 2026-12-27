@@ -7,6 +7,10 @@
 .label sqh2=$e600
 .label perm=$e800         // random values of the lattice
 .label ymin=$e900         // highest line already drawn in each column
+.label hin=$ea00          // high and low nibble of a byte
+.label lon=$eb00
+.label octv=$ec00         // 5 pages: value of each octave, folded and scaled
+.label weight=$f100       // weight of the next octave
 .const SLICES=14
 
 noise_init: {             // f(i) = i*i/4: f(i+1) = f(i) + (i+1)/2
@@ -47,6 +51,23 @@ noise_init: {             // f(i) = i*i/4: f(i+1) = f(i) + (i+1)/2
         lda t3
         cmp #2
         bne !---
+        ldx #0                   // nibbles, histogram and codes of the conversion
+!:      txa
+        and #15
+        sta lon,x
+        txa
+        lsr
+        lsr
+        lsr
+        lsr
+        sta hin,x
+        inx
+        bne !-
+        ldx #15
+        lda #0
+!:      sta hist,x
+        dex
+        bpl !-
         // second table: f(|i-255|)
         ldx #0
         ldy #255
@@ -201,19 +222,90 @@ oct:    lda t2
         bne oct
         rts
 }
+// one octave: interpolation, value by table, then one column to the right
+.macro Octave(i) {
+        ldx pfh+i
+        ldy smooth,x
+        lda ovb+i
+        sec
+        sbc ova+i
+        bcc down
+        sta m1+1
+        sta m3+1
+        eor #$ff
+        sta m2+1
+        sta m4+1
+        sec
+m1:     lda sql1,y
+m2:     sbc sql2,y
+m3:     lda sqh1,y
+m4:     sbc sqh2,y
+        clc
+        adc ova+i
+        jmp done
+down:   eor #$ff
+        adc #1
+        sta n1+1
+        sta n3+1
+        eor #$ff
+        sta n2+1
+        sta n4+1
+        sec
+n1:     lda sql1,y
+n2:     sbc sql2,y
+n3:     lda sqh1,y
+n4:     sbc sqh2,y
+        eor #$ff
+        sec
+        adc ova+i
+done:   tax
+        lda octv+256*i,x
+        .if (i>0) {
+        ldy nwm                  // details follow the height
+        beq plain
+        ldy nw
+        jsr mulhi
+plain:
+        }
+        clc
+        adc nsum
+        sta nsum
+        lda weight,x
+        sta nw
+        lda pfl+i
+        clc
+        adc stl+i
+        sta pfl+i
+        lda pfh+i
+        adc sth+i
+        sta pfh+i
+        bcc same
+        inc pix+i
+        ldx #i
+        jsr lattice
+same:
+}
 // A = height (0..255) of the current column, then one column to the right
 noise: {
         lda #0
         sta nsum
-        lda #255
-        sta nw
+        .for (var i=0;i<5;i++) :Octave(i)
+        ldy nsum
+        lda nmap
+        beq !id+
+        cmp #1
+        beq !+
+        lda strata,y
+        rts
+!:      lda mesa,y
+        rts
+!id:    tya
+        rts
+}
+// tables of the octaves: folded value x amplitude (x 255/256 where the weight is constant)
+octave_tables: {
         ldx #0
-oct:    ldy pfh,x
-        lda smooth,y
-        sta nsm
-        ldy ovb,x
-        lda ova,x
-        jsr lerp
+value:  txa
         ldy nfold
         beq !ready+
         asl                      // fold: crest in the middle
@@ -227,42 +319,26 @@ oct:    ldy pfh,x
         jmp !ready+
 !billow: eor #$ff
 !ready: sta nv
-        ldy namp,x
-        jsr mulhi
-        ldy nw
-        jsr mulhi
-        clc
-        adc nsum
-        sta nsum
-        lda nwm                  // details follow the height
-        beq !+
-        lda nv
         ora #$40
-        sta nw
-!:      lda pfl,x
-        clc
-        adc stl,x
-        sta pfl,x
-        lda pfh,x
-        adc sth,x
-        sta pfh,x
-        bcc !+
-        inc pix,x
-        jsr lattice
-!:      inx
-        cpx #5
-        bne oct
-        ldy nsum
-        lda nmap
-        beq !id+
-        cmp #1
+        sta weight,x
+        .for (var i=0;i<5;i++) {
+        ldy namp+i
+        lda nv
+        jsr mulhi
+        .if (i>0) {
+        ldy nwm
+        bne !+
+        }
+        tay
         beq !+
-        lda strata,y
-        rts
-!:      lda mesa,y
-        rts
-!id:    tya
-        rts
+        sec
+        sbc #1
+!:      sta octv+256*i,x
+        }
+        inx
+        beq !+
+        jmp value
+!:      rts
 }
 // character A of the relief
 set_kind: {
@@ -292,7 +368,7 @@ set_kind: {
         inx
         cpx #5
         bne !-
-        rts
+        jmp octave_tables
 //      peaks, tables, dunes, canyons, alps, hills
 k_fold: .byte 3,0,0,2,1,0
 k_wm:   .byte 1,0,0,0,1,0
@@ -381,12 +457,17 @@ mountains: {
         jsr set_ramp
         lda #1
         sta rmp+5
+        jsr set_dots
         lda #HZ
         ldx #160
 !:      sta ymin-1,x
         dex
         bne !-
         jsr no_dirty
+        lda #0                   // the range takes the full width
+        sta bx0
+        lda #159
+        sta bx1
         lda #0
         sta slice
 next:   jsr start_slice
@@ -439,24 +520,20 @@ column: jsr noise
 !:      ldx xp
         ldy ymin,x
         dey
-pix:    cpy top
+        cpy top
         bcc !done+
-        sty yp
         jsr y_dirty
-        jsr set_row
-        jsr bayer
-        clc
-        adc lev
-        lsr
-        lsr
-        lsr
-        lsr
-        tay
-        lda rmp,y
-        jsr plot
-        ldy yp
-        dey
-        bne pix
+        sty yp
+        ldy top
+        jsr y_dirty
+        jsr set_column
+        ldx yp
+!p:     :Dot()
+        dex
+        beq !+
+        cpx top
+        bcs !p-
+!:      ldx xp
 !done:  lda top
         cmp ymin,x
         bcs !+
